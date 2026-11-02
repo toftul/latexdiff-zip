@@ -41,7 +41,7 @@ It is delivered at three layers, each wrapping the one below:
 
 # Syntax sanity checks
 python3 -m py_compile latexdiff-zip.py  # engine syntax
-python3 -m py_compile webapp/app.py webapp/mains.py   # web app syntax
+python3 -m py_compile webapp/*.py      # web app syntax
 
 # Figure-appendix helpers (page size, side-by-side vs stacked, labels, escaping,
 # document order, the generated LaTeX). No LaTeX, no ImageMagick; instant.
@@ -63,6 +63,10 @@ python3 tests/test_mains.py
 # leave the page spinning), plus the staged-upload contract POST /jobs resolves
 # its two sides from. Flask is stubbed; instant.
 python3 tests/test_webjob.py
+
+# Web usage stats: the failure/fallback tags against every message the engine
+# can print (drift guard), the fields a row may hold, the totals, the page text.
+python3 tests/test_stats.py
 
 # Behaviour oracle: runs the engine over tests/cases/ fixtures and asserts on
 # the observable contract (exit code, stage/warning log lines, PDF page count,
@@ -308,6 +312,30 @@ by a failed build and a typed filename. Two rules to keep:
 - **Never be more permissive than the engine.** Suggesting a file the engine can't then use is
   worse than suggesting nothing, so `candidates()` returns `[]` on anything it can't read and
   the UI silently falls back to auto-detect plus the free-text box ("Other…").
+
+**Usage statistics (`webapp/stats.py`, `/stats`, `/stats.json`):** off unless
+`LDZ_STATS_DIR` is set; then `/inspect` and every finished build append one JSON line to
+`$LDZ_STATS_DIR/stats.jsonl` (a volume in `DEPLOY.md`), kept forever. Unset, nothing is
+written, the footer has no "Stats" link and both routes 404. Decisions to keep:
+
+- **Privacy is the design, not a setting.** `pick_row`/`build_row` list every field a row may
+  hold, and `tests/test_stats.py` pins that set: no IPs or anything derived from them, no
+  file, `.tex` or arXiv names, no log text. Users are not counted at all (the owner's choice;
+  a daily-salted IP hash was the option on the table). The country is Cloudflare's
+  `CF-IPCountry` code. The page and the JSON show totals only, never rows, and countries
+  only as the top 10 plus "other". The journal lines from `/inspect` and `/jobs` carry
+  kinds and sizes, never names — keep it that way.
+- **Stats never cost a build.** `stats.record` and `app._record_build` swallow every error;
+  sizes go through `app._size`. A build row is made in `create_job` (request data: style,
+  flags, country, staged upload ids, which link picks to builds) and finished in
+  `_run_build` once the status is known.
+- **Why a build failed is read from `log.txt`, not reported by the engine**, so the engine
+  stays untouched. `FAILURES`/`FALLBACKS` are line-anchored regexes over the engine's own
+  `error:`/`warning:` lines, stored as fixed tags; a failed build counts once, under the
+  first failure tag in list order, else "other". `timeout` is a result, from app `_build`'s
+  watchdog line (`stats.TIMEOUT_MARK`). The drift guard parses the engine with `ast`, turns
+  every `warn()`/`die()` message into a regex, and requires each tag's example line to be one
+  of them: **rewording an engine message means updating its tag in the same change.**
 
 ## Constraints to respect
 

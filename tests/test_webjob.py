@@ -105,6 +105,76 @@ class RunBuildTest(unittest.TestCase):
         self.assertEqual(self.status(), "FAIL")
 
 
+class BuildStatsTest(unittest.TestCase):
+    """A finished build adds one usage row (webapp/stats.py), and stats can
+    never cost a user the build: off, or failing to write, the job ends the
+    same way."""
+
+    def setUp(self):
+        self.job = tempfile.mkdtemp(prefix="ldz-test-job-")
+        self.dir = tempfile.mkdtemp(prefix="ldz-test-stats-")
+        self.saved = os.environ.pop("LDZ_STATS_DIR", None)
+        os.environ["LDZ_STATS_DIR"] = self.dir
+        self.row = app.stats.build_row(
+            inputs=["zip", "arxiv"], sizes=[10, None], style="UNDERLINE", figures=True,
+            footer=True, main_by_hand=False, country="DE", uploads=["a" * 32, None])
+
+    def tearDown(self):
+        os.environ.pop("LDZ_STATS_DIR", None)
+        if self.saved is not None:
+            os.environ["LDZ_STATS_DIR"] = self.saved
+
+    def status(self):
+        with open(os.path.join(self.job, "status")) as f:
+            return f.read().strip()
+
+    def rows(self):
+        return app.stats.read_rows()
+
+    def test_done_build_records_result_time_and_tags(self):
+        out = os.path.join(self.job, "diff.pdf")
+        script = ("import sys; print('warning: the document uses files that are "
+                  f"missing: fig1', file=sys.stderr); open({out!r}, 'wb').close()")
+        app._run_build(self.job, [sys.executable, "-c", script], self.row)
+        (row,) = self.rows()
+        self.assertEqual((row["result"], row["tags"]), ("done", ["missing-files"]))
+        self.assertIsInstance(row["seconds"], float)
+        self.assertEqual(row["uploads"], ["a" * 32, None])
+
+    def test_timeout_is_its_own_result(self):
+        """app._build's watchdog line is what stats.TIMEOUT_MARK looks for."""
+        saved = app.BUILD_TIMEOUT
+        app.BUILD_TIMEOUT = 1
+        try:
+            app._run_build(self.job, [sys.executable, "-c", "import time; time.sleep(5)"],
+                           self.row)
+        finally:
+            app.BUILD_TIMEOUT = saved
+        self.assertEqual(self.status(), "FAIL")
+        self.assertEqual(self.rows()[0]["result"], "timeout")
+
+    def test_crashed_build_is_recorded_as_failed(self):
+        app._run_build(self.job, ["ldz-no-such-binary", "old.zip", "new.zip"], self.row)
+        self.assertEqual(self.rows()[0]["result"], "failed")
+
+    def test_off_writes_nothing(self):
+        os.environ.pop("LDZ_STATS_DIR")
+        out = os.path.join(self.job, "diff.pdf")
+        app._run_build(self.job, [sys.executable, "-c", f"open({out!r}, 'wb').close()"],
+                       self.row)
+        self.assertEqual(self.status(), "DONE")
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_unwritable_stats_do_not_touch_the_build(self):
+        blocker = os.path.join(self.dir, "a-file")
+        open(blocker, "w").close()
+        os.environ["LDZ_STATS_DIR"] = blocker            # not a folder
+        out = os.path.join(self.job, "diff.pdf")
+        app._run_build(self.job, [sys.executable, "-c", f"open({out!r}, 'wb').close()"],
+                       self.row)
+        self.assertEqual(self.status(), "DONE")
+
+
 class StagedUploadTest(unittest.TestCase):
     """The staging area POST /jobs resolves its two sides from.
 

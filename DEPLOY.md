@@ -46,6 +46,10 @@ PublishPort=127.0.0.1:8080:8080
 # malicious build is killed instead of taking down the VM.
 Environment=LDZ_TIMEOUT=300
 PodmanArgs=--memory=3g --pids-limit=512
+# Usage statistics for the public /stats page (see step 8). Remove these two
+# lines to turn them off.
+Volume=ldz-stats:/data
+Environment=LDZ_STATS_DIR=/data
 
 [Service]
 Restart=always
@@ -109,6 +113,29 @@ sudo firewall-cmd --permanent --direct --add-rule ipv4 filter FORWARD 0 \
 sudo firewall-cmd --reload
 ```
 
+## 8. (Optional) Usage statistics
+
+The two `ldz-stats` lines in the quadlet (step 2) turn on usage statistics. Each file pick
+and each build adds one line to `stats.jsonl` in the `ldz-stats` volume. The volume keeps
+the file when the container restarts or updates. A **Stats** link in the page footer opens
+`https://latexdiff.toftul.net/stats`, a public page of totals: builds and success rate,
+build time, input types, diff styles, options, upload size, why builds failed, fallbacks
+and countries. `/stats.json` gives the same totals as JSON.
+
+The stats keep no IPs, no file names, no arXiv ids and no text from the build log. They do
+not count users. The country comes from Cloudflare's `CF-IPCountry` header.
+
+```sh
+curl -s http://127.0.0.1:8080/stats.json                       # the totals
+F="$(podman volume inspect ldz-stats --format '{{.Mountpoint}}')/stats.jsonl"
+tail -n 3 "$F"                                                 # the newest rows
+jq -s 'map(select(.event == "build" and (.t | startswith("2026-10")))) | length' "$F"
+```
+
+To start again from zero, stop the service and delete the file. To turn the stats off,
+remove the two lines from the quadlet, then run `systemctl --user daemon-reload` and
+restart the service.
+
 ---
 
 ## Update after adding new features
@@ -137,7 +164,8 @@ Notes:
 - **No need to touch `cloudflared`** — the tunnel points at `localhost:8080` and is unaffected
   by an app update. Only re-run steps 3–6 of the setup if you changed the tunnel itself.
 - Old job state lives only in the container's tmp dir, so the restart starts clean. If a
-  browser tab was open, reload it.
+  browser tab was open, reload it. The usage statistics (step 8) are in the `ldz-stats`
+  volume, so they stay.
 - Add `--network=host` to the `podman build` commands if rootless DNS can't resolve
   `deb.debian.org` (see troubleshooting below).
 

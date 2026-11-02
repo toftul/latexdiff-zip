@@ -10,6 +10,21 @@ diff PDF names it in its Creator field.
 
 ## [Unreleased]
 
+### Added
+
+- The web app can count its use. Set `LDZ_STATS_DIR` to a folder, and each file pick and each
+  build adds one line to `stats.jsonl` in that folder. A "Stats" link in the page footer
+  opens `/stats`, a page of totals: builds and success rate, build time, input types, diff
+  styles, options, upload size, why builds failed, fallbacks and countries. `/stats.json`
+  gives the same totals as JSON. The stats keep no IPs, no file names, no arXiv ids and no
+  text from the build log. Without `LDZ_STATS_DIR`, the app records nothing and shows no
+  link. `DEPLOY.md` shows the volume to add.
+
+### Changed
+
+- The web app's server log no longer shows the names of uploaded files, the `.tex` files in
+  an archive, the main files chosen by hand, or arXiv ids. It shows the input type and size.
+
 ## [2.5.0] - 2026-10-15
 
 ### Added

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Statistics · latexdiff-zip</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🐮</text></svg>">
+<style>
+  /* Same colors as the main page (index.html), and the same stored theme. */
+  :root {
+    color-scheme: light;
+    --bg: #f5f6f8; --ink: #1f2430; --muted: #6b7280; --accent: #2563eb;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #232323; --ink: #e5e5e5; --muted: #a3a3a8; --accent: #409cff;
+  }
+  /* No script, no stored choice: follow the OS. */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) {
+      color-scheme: dark;
+      --bg: #232323; --ink: #e5e5e5; --muted: #a3a3a8; --accent: #409cff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    padding: 3rem 1rem; text-align: center;
+  }
+  main { max-width: 36rem; margin: 0 auto; }
+  h1 { margin: 0; font-size: 1.6rem; font-weight: 700; }
+  .since { margin: .2rem 0 0; color: var(--muted); font-size: .9rem; }
+  dl { margin: 2.25rem 0 0; }
+  dt { color: var(--muted); font-size: .85rem; }
+  dd { margin: .1rem 0 1.4rem; font-size: 1.05rem; overflow-wrap: anywhere; }
+  .empty { margin-top: 2.25rem; }
+  .note { margin: 2.5rem 0 0; color: var(--muted); font-size: .82rem; }
+  .back { margin: .5rem 0 0; font-size: .82rem; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+</style>
+<script>
+  // The theme picked on the main page (stored by its toggle), else the OS.
+  (function () {
+    try {
+      var t = localStorage.getItem('ldz-theme');
+      if (t !== 'dark' && t !== 'light') {
+        t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      document.documentElement.setAttribute('data-theme', t);
+    } catch (e) {}
+  })();
+</script>
+</head>
+<body>
+  <main>
+    <h1>Statistics</h1>
+    {%- if since %}
+    <p class="since">{{ since }}</p>
+    {%- endif %}
+    {%- if items %}
+    <dl>
+      {%- for label, value in items %}
+      <dt>{{ label }}</dt>
+      <dd>{{ value }}</dd>
+      {%- endfor %}
+    </dl>
+    {%- else %}
+    <p class="empty">Nothing recorded yet.</p>
+    {%- endif %}
+    <p class="note">No IPs, file names or arXiv ids are recorded.</p>
+    <p class="back"><a href="{{ url_for('index') }}">← latexdiff-zip</a></p>
+  </main>
+</body>
+</html>

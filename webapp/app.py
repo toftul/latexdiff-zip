@@ -21,6 +21,7 @@ import uuid
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 import mains
+import stats
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # 200 MB per request
@@ -188,6 +189,14 @@ def _staged_path(upload_id):
     return os.path.join(d, names[0]) if names else None
 
 
+def _size(path):
+    """A file's size for the usage stats, or None: a stat must not fail a job."""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return None
+
+
 def _cleanup_old_uploads(max_age=3600):
     """Drop staged archives nobody turned into a job. Same policy as job dirs.
 
@@ -249,14 +258,18 @@ def _build(job_dir, cmd):
     return status
 
 
-def _run_build(job_dir, cmd):
+def _run_build(job_dir, cmd, stats_row=None):
     """Run one build and *always* leave a status behind.
 
     The SSE stream in job_events polls the status file and only stops on
     DONE/FAIL, so a build thread that died before writing one -- the CLI
     missing from PATH, a full disk, anything raising out of _build -- would
     leave the browser watching a spinner that never resolves. Record the
-    failure instead, and put the reason in the log the UI shows."""
+    failure instead, and put the reason in the log the UI shows.
+
+    stats_row is the build's usage row from create_job (stats.build_row); it
+    gets the result, duration and log tags here, once the status is known."""
+    started = time.time()
     status = "FAIL"
     try:
         status = _build(job_dir, cmd)
@@ -271,12 +284,47 @@ def _run_build(job_dir, cmd):
         with open(os.path.join(job_dir, "status"), "w") as f:
             f.write(status)
     _log(f"job {os.path.basename(job_dir)} -> {status}")
+    if stats_row is not None:
+        _record_build(job_dir, status, stats_row, time.time() - started)
+
+
+def _record_build(job_dir, status, row, seconds):
+    """Add the finished build to the usage stats. Never raises."""
+    try:
+        with open(os.path.join(job_dir, "log.txt"), encoding="utf-8",
+                  errors="replace") as f:
+            text = f.read()
+    except OSError:
+        text = ""
+    try:
+        stats.record(stats.finish_build(row, status, text, seconds))
+    except Exception as exc:
+        _log(f"stats: cannot record job {os.path.basename(job_dir)}: {exc!r}")
 
 
 @app.get("/")
 def index():
     return render_template("index.html", diff_types=DIFF_TYPE_LABELS,
-                           max_upload_mb=MAX_UPLOAD_MB, version=ENGINE_VERSION)
+                           max_upload_mb=MAX_UPLOAD_MB, version=ENGINE_VERSION,
+                           stats_enabled=stats.enabled())
+
+
+@app.get("/stats")
+def stats_page():
+    """Public usage totals: on only when LDZ_STATS_DIR is set (see stats.py)."""
+    if not stats.enabled():
+        abort(404)
+    summary = stats.summarize(stats.read_rows())
+    return render_template("stats.html", since=stats.since_text(summary),
+                           items=stats.page_items(summary))
+
+
+@app.get("/stats.json")
+def stats_json():
+    """The same totals as /stats, as counts. Never the rows themselves."""
+    if not stats.enabled():
+        abort(404)
+    return jsonify(stats.summarize(stats.read_rows()))
 
 
 @app.post("/inspect")
@@ -300,9 +348,13 @@ def inspect():
     upload = request.files.get("archive")
     if not upload or not upload.filename:
         return jsonify(error="No archive was sent."), 400
+    where = stats.country(request.headers.get("CF-IPCountry"))
     ext = _upload_ext(upload.filename)
     if not ext:
+        stats.record(stats.pick_row(input=None, size=None, outcome="rejected",
+                                    reason="type", country=where))
         return jsonify(error=f"The upload must be {UPLOAD_KINDS}."), 400
+    kind = stats.input_kind(ext)
 
     _cleanup_old_uploads()
 
@@ -316,20 +368,28 @@ def inspect():
     # the staging dir, holding only it -- as the project), so there is nothing
     # to choose; it just has to be a main file, which is checked now rather
     # than in a failed build.
+    # The journal gets the kind and size only: a file name often carries the
+    # paper's title, and so do the .tex names inside an archive.
+    size = os.path.getsize(path)
     if ext == ".tex":
         if not mains.is_main_tex(path):
             shutil.rmtree(staged_dir, ignore_errors=True)
-            _log(f"inspect {upload.filename}: rejected, no \\documentclass")
+            stats.record(stats.pick_row(input=kind, size=size, outcome="rejected",
+                                        reason="no-documentclass", country=where))
+            _log(f"inspect tex ({size} bytes): rejected, no \\documentclass")
             return jsonify(error=_not_a_main(upload.filename)), 400
-        _log(f"inspect {upload.filename} ({os.path.getsize(path)} bytes) staged as "
-             f"{upload_id}: single .tex")
+        stats.record(stats.pick_row(input=kind, size=size, outcome="staged",
+                                    country=where, upload=upload_id))
+        _log(f"inspect tex ({size} bytes) staged as {upload_id}")
         return jsonify(candidates=[], upload=upload_id, kind="tex")
 
     # Scan from the saved copy: the stream has been consumed by save().
     found = mains.candidates(path)
-    _log(f"inspect {upload.filename} ({os.path.getsize(path)} bytes) staged as "
-         f"{upload_id}: {len(found)} candidate main(s)"
-         + (f" ({', '.join(found)})" if found else ""))
+    stats.record(stats.pick_row(input=kind, size=size, outcome="staged",
+                                mains=stats.mains_found(found), country=where,
+                                upload=upload_id))
+    _log(f"inspect {kind} ({size} bytes) staged as {upload_id}: "
+         f"{len(found)} candidate main(s)")
     return jsonify(candidates=found, upload=upload_id, kind="archive")
 
 
@@ -339,7 +399,7 @@ def create_job():
     # kept the archive when the file was picked), as an archive posted here, or
     # as an arXiv id to fetch. A staged id wins, then a file, then the id --
     # the UI keeps archive and arXiv mutually exclusive anyway.
-    sides = []  # per side: ("staged", path, None) | ("file", FileStorage, ext)
+    sides = []  # per side: ("staged", path, upload id) | ("file", FileStorage, ext)
                 #           | ("arxiv", id, None)
     for label, staged_id, upload, raw_id in (
         ("OLD", request.form.get("old_upload", ""), request.files.get("old_zip"),
@@ -349,7 +409,7 @@ def create_job():
     ):
         staged = _staged_path(staged_id.strip())
         if staged:
-            sides.append(("staged", staged, None))
+            sides.append(("staged", staged, staged_id.strip()))
         elif staged_id.strip():
             # Staged uploads are cleaned up by age, so an id can outlive its
             # file on a page left open for an hour. Say so plainly -- the UI
@@ -396,15 +456,19 @@ def create_job():
     out_path = os.path.join(job_dir, "diff.pdf")
 
     # Turn each side into a CLI argument: saved upload path, or bare arXiv id
-    # (the CLI downloads the e-print itself).
-    args, descs = [], []
-    for name, (kind, value, ext) in zip(("old", "new"), sides):
+    # (the CLI downloads the e-print itself). Alongside, what the usage stats
+    # and the journal get: each side's kind, size and staged id -- no names.
+    args, kinds, sizes, uploads = [], [], [], []
+    for name, (kind, value, extra) in zip(("old", "new"), sides):
         if kind == "staged":
             # Read in place; _cleanup_old_uploads() owns the file, so pressing
             # Generate twice on the same pair works without re-uploading.
             args.append(value)
-            descs.append(os.path.basename(value))
+            kinds.append(stats.input_kind(_upload_ext(value)))
+            sizes.append(_size(value))
+            uploads.append(extra)
         elif kind == "file":
+            ext = extra
             # A folder of its own: the CLI takes a .tex's folder as its
             # project, and job_dir also holds log.txt, status and diff.pdf.
             os.makedirs(os.path.join(job_dir, name))
@@ -414,10 +478,14 @@ def create_job():
                 shutil.rmtree(job_dir, ignore_errors=True)
                 return jsonify(error=_not_a_main(value.filename)), 400
             args.append(path)
-            descs.append(value.filename)
+            kinds.append(stats.input_kind(ext))
+            sizes.append(_size(path))
+            uploads.append(None)
         else:
             args.append(value)
-            descs.append(f"arXiv:{value}")
+            kinds.append("arxiv")
+            sizes.append(None)
+            uploads.append(None)
 
     cmd = ["latexdiff-zip", "-o", out_path, "-t", diff_type]
     if main_tex_old:
@@ -430,11 +498,16 @@ def create_job():
         cmd += ["-L"]
     cmd += args
 
+    by_hand = bool(main_tex_old or main_tex_new)
+    row = stats.build_row(inputs=kinds, sizes=sizes, style=diff_type,
+                          figures=embed_figs, footer=page_label, main_by_hand=by_hand,
+                          country=stats.country(request.headers.get("CF-IPCountry")),
+                          uploads=uploads)
+
     open(os.path.join(job_dir, "status"), "w").write("RUNNING")
     _log(f"job {job_id} started: {diff_type}, embed={embed_figs}, label={page_label}, "
-         f"main_old={main_tex_old or 'auto'}, main_new={main_tex_new or 'auto'}, "
-         f"inputs: {descs[0]} vs {descs[1]}")
-    threading.Thread(target=_run_build, args=(job_dir, cmd), daemon=True).start()
+         f"main={'by hand' if by_hand else 'auto'}, inputs: {kinds[0]} vs {kinds[1]}")
+    threading.Thread(target=_run_build, args=(job_dir, cmd, row), daemon=True).start()
 
     return jsonify(id=job_id)
 
