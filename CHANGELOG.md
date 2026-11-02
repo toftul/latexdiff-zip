@@ -10,6 +10,8 @@ diff PDF names it in its Creator field.
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-11-03
+
 ### Added
 
 - The web app can count its use. Set `LDZ_STATS_DIR` to a folder, and each file pick and each
@@ -217,7 +219,8 @@ The first release, with the bash engine `latexdiff-zip.sh` (tag `v1-bash`).
 - `latexdiff-zip.py`, a Python port of the engine. The container and the web UI use it.
 - `tests/test_parity.py`, a test suite that runs the engine over fixture projects.
 
-[Unreleased]: https://github.com/toftul/latexdiff-zip/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/toftul/latexdiff-zip/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/toftul/latexdiff-zip/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/toftul/latexdiff-zip/compare/v2.4.1...v2.5.0
 [2.4.1]: https://github.com/toftul/latexdiff-zip/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/toftul/latexdiff-zip/compare/v2.3.3...v2.4.0
